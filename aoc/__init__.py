@@ -16,6 +16,8 @@ LANGS = {
     "odin": ("odin build . -o:speed -out:sol.bin", "./sol.bin {input}"),
     "mojo": ("mojo build main.mojo -o sol.bin", "./sol.bin {input}"),
     "python": ("", "python main.py {input}"),
+    "c": ("cc -O2 -Wall -o sol.bin main.c", "./sol.bin {input}"),
+    "cpp": ("c++ -O2 -Wall -std=c++23 -o sol.bin main.cpp", "./sol.bin {input}"),
 }
 
 tty = sys.stdout.isatty()
