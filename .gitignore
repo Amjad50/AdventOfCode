@@ -6,3 +6,9 @@ build/
 *.bin
 __pycache__/
 .venv/
+out/
+*.jar
+zig-out/
+.zig-cache/
+bin/
+obj/

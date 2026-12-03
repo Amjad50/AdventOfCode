@@ -1,5 +1,5 @@
 """Advent of Code helper: scaffold, fetch, run, test, submit. Python stdlib only."""
-import argparse, html, os, re, shlex, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, html, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -8,8 +8,9 @@ TEMPLATES = Path(__file__).resolve().parent / "templates"
 EST = timezone(timedelta(hours=-5))  # puzzles unlock at midnight EST
 UA = os.environ.get("AOC_USER_AGENT", "personal advent-of-code helper (python urllib)")
 
-# lang -> (build command, run command). Run in the solution dir; only the run is timed.
+# lang -> (build shell command, run command). Both run in the solution dir; only the run is timed.
 # {day} = zero-padded day, {input} = absolute path of the input file.
+# Optional 3rd item: folder name, for runtimes sharing one source (bun/node both run ts/).
 LANGS = {
     "rust": ("cargo build --release -q", "./target/release/day{day} {input}"),
     "gleam": ("gleam build --no-print-progress", "gleam run --no-print-progress -- {input}"),
@@ -18,7 +19,18 @@ LANGS = {
     "python": ("", "python main.py {input}"),
     "c": ("cc -O2 -Wall -o sol.bin main.c", "./sol.bin {input}"),
     "cpp": ("c++ -O2 -Wall -std=c++23 -o sol.bin main.cpp", "./sol.bin {input}"),
+    "zig": ("zig build-exe -O ReleaseFast -femit-bin=sol.bin main.zig", "./sol.bin {input}"),
+    "go": ("go build -o sol.bin .", "./sol.bin {input}"),
+    "java": ("javac -d out Main.java", "java -cp out Main {input}"),
+    "kotlin": ("[ sol.jar -nt main.kt ] || kotlinc -nowarn main.kt -include-runtime -d sol.jar", "java -jar sol.jar {input}"),
+    "bun": ("", "bun main.ts {input}", "ts"),
+    "node": ("", "node main.ts {input}", "ts"),
+    "csharp": ("dotnet build -c Release -o out -v q --nologo", "dotnet out/sol.dll {input}"),
+    "lua": ("", "luajit main.lua {input}"),
 }
+
+def src(lang): return LANGS[lang][2] if len(LANGS[lang]) > 2 else lang
+CHOICES = sorted(set(LANGS) | {src(l) for l in LANGS})  # lang names + folder names
 
 tty = sys.stdout.isatty()
 def c(code): return f"\033[{code}m" if tty else ""
@@ -99,10 +111,11 @@ def cmd_fetch(a):
 
 
 def cmd_new(a):
-    dst = day_dir(a) / a.lang
+    folder = src(a.lang) if a.lang in LANGS else a.lang
+    dst = day_dir(a) / folder
     if dst.exists():
         die(f"{rel(dst)} already exists")
-    shutil.copytree(TEMPLATES / a.lang, dst)
+    shutil.copytree(TEMPLATES / folder, dst)
     for p in sorted(dst.rglob("*"), reverse=True):
         if p.is_file():
             p.write_text(p.read_text().replace("__DAY__", f"{a.day:02}"))
@@ -117,19 +130,18 @@ def cmd_new(a):
 
 
 def commands(a, lang, inp):
-    """(solution dir, build argv or None, run argv)"""
-    d = day_dir(a) / lang
+    """(solution dir, build shell command or "", run argv)"""
+    d = day_dir(a) / src(lang)
     if not d.exists():
         die(f"{rel(d)} doesn't exist, try: aoc new {lang} -d {a.day}")
-    build, run = (None if not cmd else [t.format(day=f"{a.day:02}", input=inp) for t in shlex.split(cmd)]
-                  for cmd in LANGS[lang])
-    return d, build, run
+    build, run = LANGS[lang][:2]
+    return d, build, [t.format(day=f"{a.day:02}", input=inp) for t in shlex.split(run)]
 
 
 def execute(a, lang, inp):
     """Build + run one solution. Returns ({part: answer}, seconds) or None on failure."""
     d, build, run = commands(a, lang, inp)
-    if build and subprocess.run(build, cwd=d).returncode:
+    if build and subprocess.run(build, shell=True, cwd=d).returncode:
         return None
     t = time.perf_counter()
     p = subprocess.run(run, cwd=d, stdout=subprocess.PIPE, text=True)
@@ -175,9 +187,9 @@ def check(a, cases):
 
 def langs_for(a):
     if a.lang:
-        return [a.lang]
+        return [l for l in LANGS if a.lang in (l, src(l))]
     d = day_dir(a)
-    found = sorted(p.name for p in d.iterdir() if p.name in LANGS) if d.exists() else []
+    found = [l for l in sorted(LANGS) if (d / src(l)).is_dir()]
     if not found:
         die(f"no solutions in {rel(d)} yet, try: aoc new <lang> -d {a.day}")
     return found
@@ -234,12 +246,25 @@ def cmd_bench(a):
     cmds = []
     for lang in langs_for(a):
         d, build, run = commands(a, lang, inp)
-        if build and subprocess.run(build, cwd=d).returncode:
+        if build and subprocess.run(build, shell=True, cwd=d).returncode:
             print(f"{RED}{lang} failed to build, skipped{RST}")
             continue
         cmds += ["-n", lang, f"cd {shlex.quote(str(d))} && {shlex.join(run)}"]
-    if cmds:
-        sys.exit(subprocess.run(["hyperfine", "--shell", "sh", "--warmup", "3", *a.extra, *cmds]).returncode)
+    if not cmds:
+        sys.exit(1)
+    with tempfile.NamedTemporaryFile(suffix=".json") as out:
+        code = subprocess.run(["hyperfine", "--shell", "sh", "--warmup", "3", "--export-json", out.name,
+                               *a.extra, *cmds]).returncode
+        results = json.loads(Path(out.name).read_text() or "{}").get("results", [])
+    if results:
+        results.sort(key=lambda r: r["mean"])
+        best = results[0]["mean"]
+        print(f"\n{BOLD}{'lang':<8} {'mean':>9}   {'± σ':<9} {'min':>9}   vs fastest{RST}")
+        for r in results:
+            rel_ = f"{GREEN}fastest{RST}" if r is results[0] else f"{r['mean'] / best:.2f}x slower"
+            print(f"{YELLOW}{r['command']:<8}{RST} {BOLD}{fmt_time(r['mean']):>9}{RST} {DIM}± {fmt_time(r['stddev'] or 0):<8}{RST}"
+                  f"{fmt_time(r['min']):>9}   {rel_}")
+    sys.exit(code)
 
 
 def main():
@@ -252,19 +277,19 @@ def main():
         parts = Path.cwd().resolve().relative_to(ROOT).parts
         if len(parts) >= 2 and re.fullmatch(r"\d{4}", parts[0]) and re.fullmatch(r"day\d+", parts[1]):
             year, day = int(parts[0]), int(parts[1][3:])
-            lang = parts[2] if len(parts) > 2 and parts[2] in LANGS else None
+            lang = parts[2] if len(parts) > 2 and parts[2] in CHOICES else None
     except ValueError:
         pass
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-y", "--year", type=int, default=year)
     common.add_argument("-d", "--day", type=int, default=day, help="default: today / current dir")
-    lang_arg = dict(nargs="?", choices=LANGS, default=lang)
+    lang_arg = dict(nargs="?", choices=CHOICES, default=lang)
 
     ap = argparse.ArgumentParser(prog="aoc", description="Advent of Code helper")
     sub = ap.add_subparsers(required=True, metavar="command")
     p = sub.add_parser("new", parents=[common], help="scaffold a solution from templates/<lang> (+ fetch input)")
-    p.add_argument("lang", choices=LANGS)
+    p.add_argument("lang", choices=CHOICES)
     p.set_defaults(fn=cmd_new)
     p = sub.add_parser("fetch", parents=[common], help="download input, first example, known answers (waits for unlock)")
     p.set_defaults(fn=cmd_fetch)
