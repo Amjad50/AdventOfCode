@@ -15,6 +15,7 @@ LANGS = {
     "gleam": ("gleam build --no-print-progress", "gleam run --no-print-progress -- {input}"),
     "odin": ("odin build . -o:speed -out:sol.bin", "./sol.bin {input}"),
     "mojo": ("mojo build main.mojo -o sol.bin", "./sol.bin {input}"),
+    "python": ("", "python main.py {input}"),
 }
 
 tty = sys.stdout.isatty()
