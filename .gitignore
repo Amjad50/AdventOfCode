@@ -5,3 +5,4 @@ target/
 build/
 *.bin
 __pycache__/
+.venv/

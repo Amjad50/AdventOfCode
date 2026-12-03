@@ -1,0 +1,16 @@
+[project]
+name = "aoc"
+version = "0.1.0"
+description = "Advent of Code helper"
+requires-python = ">=3.11"
+dependencies = ["mojo"]
+
+[project.scripts]
+aoc = "aoc:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

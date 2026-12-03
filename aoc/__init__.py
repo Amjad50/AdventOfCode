@@ -1,11 +1,10 @@
-#!/usr/bin/env python3
 """Advent of Code helper: scaffold, fetch, run, test, submit. Python stdlib only."""
 import argparse, html, os, re, shlex, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-TEMPLATES = ROOT / "templates"
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATES = Path(__file__).resolve().parent / "templates"
 EST = timezone(timedelta(hours=-5))  # puzzles unlock at midnight EST
 UA = os.environ.get("AOC_USER_AGENT", "personal advent-of-code helper (python urllib)")
 
@@ -66,6 +65,14 @@ def wait_unlock(a):
     if tty: print("\r\033[K", end="")
 
 
+def find_example(page):
+    """First <pre><code> after 'for example' (falls back to the first one). A guess: some days
+    put the example inline or show a diagram first."""
+    blocks = r"<pre><code>(.*?)</code></pre>"
+    m = re.search(r"for example.*?" + blocks, page, re.S | re.I) or re.search(blocks, page, re.S)
+    return text(m[1]) if m else None
+
+
 def cmd_fetch(a):
     d = day_dir(a)
     d.mkdir(parents=True, exist_ok=True)
@@ -76,11 +83,13 @@ def cmd_fetch(a):
         info(f"input   -> {rel(inp)}")
     page = http(f"{a.year}/day/{a.day}")
     ex = d / "example.txt"
-    if not ex.exists() and (m := re.search(r"<pre><code>(.*?)</code></pre>", page, re.S)):
-        ex.write_text(text(m[1]))
+    if not ex.exists() and (m := find_example(page)):
+        ex.write_text(m)
         ex.with_suffix(".ans").touch()
-        info(f"example -> {rel(ex)} {DIM}(first code block on the page, double check it; "
-             f"put expected answers in example.ans, one per line){RST}")
+        shown = m.splitlines()
+        info(f"example -> {rel(ex)} {YELLOW}guessed, check it matches the puzzle:{RST}")
+        print("\n".join(f"  {DIM}│{RST} {l}" for l in shown[:8]) + (f"\n  {DIM}│ … {len(shown) - 8} more lines{RST}" if len(shown) > 8 else ""))
+        print(f"  {DIM}put expected answers in example.ans, one per line{RST}")
     for part, ans in enumerate(re.findall(r"Your puzzle answer was <code>(.*?)</code>", page), 1):
         save_answer(d, part, html.unescape(ans))
     print(f"  {DIM}https://adventofcode.com/{a.year}/day/{a.day}{RST}")

@@ -9,8 +9,9 @@ My solutions for https://adventofcode.com, written by hand without AI.
 ## `aoc` helper
 
 ```sh
-ln -s $PWD/aoc ~/.local/bin/aoc        # once
+uv sync && direnv allow                # once: plain `aoc` (and mojo) on PATH inside the repo
 echo '<session cookie>' > .session     # once (browser devtools → cookie "session")
+                                       # no direnv? use `uv run aoc ...` from anywhere in the repo
 
 aoc new gleam          # scaffold 2026/dayNN/gleam for today, fetch input + example
 aoc test               # run every language on example*.txt, compare with example*.ans
@@ -36,5 +37,5 @@ Layout per day:
 Contract for a solution: it gets the input path as `argv[1]` and prints `Part 1: X` / `Part 2: Y`.
 Any other stdout is shown dimmed (debug output).
 
-To add a language, create `templates/<lang>/` (`__DAY__` is replaced in file names and contents)
-and add one build/run line to `LANGS` in `aoc`.
+To add a language, create `aoc/templates/<lang>/` (`__DAY__` is replaced in file names and contents)
+and add one build/run line to `LANGS` in `aoc/__init__.py`.
