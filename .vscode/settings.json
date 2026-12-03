@@ -1,0 +1,4 @@
+{
+  // Mojo extension finds the SDK through the Python extension's interpreter → use the repo's uv venv
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python"
+}
