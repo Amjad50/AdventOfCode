@@ -13,7 +13,8 @@ UA = os.environ.get("AOC_USER_AGENT", "personal advent-of-code helper (python ur
 # Optional 3rd item: folder name, for runtimes sharing one source (bun/node both run ts/).
 LANGS = {
     "rust": ("cargo build --release -q", "./target/release/day{day} {input}"),
-    "gleam": ("gleam build --no-print-progress", "gleam run --no-print-progress -- {input}"),
+    # erl + halt() directly: `gleam run` shuts the BEAM down with init:stop(), which alone costs ~1s
+    "gleam": ("gleam build --no-print-progress", "env ERL_LIBS=build/dev/erlang erl -noshell -eval day{day}:main(),halt(). -extra {input}"),
     "odin": ("odin build . -o:speed -out:sol.bin", "./sol.bin {input}"),
     "mojo": ("mojo build main.mojo -o sol.bin", "./sol.bin {input}"),
     "python": ("", "python main.py {input}"),
