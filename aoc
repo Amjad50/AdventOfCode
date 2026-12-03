@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Advent of Code helper: scaffold, fetch, run, test, submit. Python stdlib only."""
+import argparse, html, os, re, shlex, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+TEMPLATES = ROOT / "templates"
+EST = timezone(timedelta(hours=-5))  # puzzles unlock at midnight EST
+UA = os.environ.get("AOC_USER_AGENT", "personal advent-of-code helper (python urllib)")
+
+# lang -> (build command, run command). Run in the solution dir; only the run is timed.
+# {day} = zero-padded day, {input} = absolute path of the input file.
+LANGS = {
+    "rust": ("cargo build --release -q", "./target/release/day{day} {input}"),
+    "gleam": ("gleam build --no-print-progress", "gleam run --no-print-progress -- {input}"),
+    "odin": ("odin build . -o:speed -out:sol.bin", "./sol.bin {input}"),
+    "mojo": ("mojo build main.mojo -o sol.bin", "./sol.bin {input}"),
+}
+
+tty = sys.stdout.isatty()
+def c(code): return f"\033[{code}m" if tty else ""
+RED, GREEN, YELLOW, DIM, BOLD, RST = c(31), c(32), c(33), c(2), c(1), c(0)
+
+
+def die(msg):
+    sys.exit(f"{RED}error:{RST} {msg}")
+
+def info(msg): print(f"{GREEN}•{RST} {msg}")
+def rel(p): return p.relative_to(ROOT)
+def day_dir(a): return ROOT / str(a.year) / f"day{a.day:02}"
+def lines(p): return p.read_text().splitlines() if p.exists() else []
+def text(h): return html.unescape(re.sub(r"<[^>]+>", "", h))
+
+
+def session():
+    f = ROOT / ".session"
+    s = os.environ.get("AOC_SESSION") or (f.read_text().strip() if f.exists() else "")
+    if not s:
+        die("no session cookie: put it in .session (repo root) or the AOC_SESSION env var")
+    return s
+
+
+def http(path, form=None):
+    data = urllib.parse.urlencode(form).encode() if form else None
+    req = urllib.request.Request(f"https://adventofcode.com/{path}", data=data,
+                                 headers={"Cookie": f"session={session()}", "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.read().decode()
+    except urllib.error.HTTPError as e:
+        die(f"HTTP {e.code} on /{path}: {e.read().decode().strip()[:300]}")
+
+
+def save_answer(d, part, answer):
+    known = lines(d / "answers.txt") + ["", ""]
+    known[part - 1] = answer
+    (d / "answers.txt").write_text("\n".join(known[:2]).rstrip() + "\n")
+
+
+def wait_unlock(a):
+    unlock = datetime(a.year, 12, a.day, tzinfo=EST) + timedelta(seconds=1)
+    while (left := unlock - datetime.now(EST)) > timedelta(0):
+        print(f"\r{DIM}day {a.day} unlocks in {str(left).split('.')[0]}{RST} ", end="", flush=True)
+        time.sleep(min(1, left.total_seconds()))
+    if tty: print("\r\033[K", end="")
+
+
+def cmd_fetch(a):
+    d = day_dir(a)
+    d.mkdir(parents=True, exist_ok=True)
+    wait_unlock(a)
+    inp = d / "input.txt"
+    if not inp.exists():
+        inp.write_text(http(f"{a.year}/day/{a.day}/input"))
+        info(f"input   -> {rel(inp)}")
+    page = http(f"{a.year}/day/{a.day}")
+    ex = d / "example.txt"
+    if not ex.exists() and (m := re.search(r"<pre><code>(.*?)</code></pre>", page, re.S)):
+        ex.write_text(text(m[1]))
+        ex.with_suffix(".ans").touch()
+        info(f"example -> {rel(ex)} {DIM}(first code block on the page, double check it; "
+             f"put expected answers in example.ans, one per line){RST}")
+    for part, ans in enumerate(re.findall(r"Your puzzle answer was <code>(.*?)</code>", page), 1):
+        save_answer(d, part, html.unescape(ans))
+    print(f"  {DIM}https://adventofcode.com/{a.year}/day/{a.day}{RST}")
+
+
+def cmd_new(a):
+    dst = day_dir(a) / a.lang
+    if dst.exists():
+        die(f"{rel(dst)} already exists")
+    shutil.copytree(TEMPLATES / a.lang, dst)
+    for p in sorted(dst.rglob("*"), reverse=True):
+        if p.is_file():
+            p.write_text(p.read_text().replace("__DAY__", f"{a.day:02}"))
+        if "__DAY__" in p.name:
+            p.rename(p.with_name(p.name.replace("__DAY__", f"{a.day:02}")))
+    info(f"created {rel(dst)}")
+    if not (day_dir(a) / "input.txt").exists():
+        if os.environ.get("AOC_SESSION") or (ROOT / ".session").exists():
+            cmd_fetch(a)
+        else:
+            print(f"  {DIM}no .session, skipping input download{RST}")
+
+
+def execute(a, lang, inp):
+    """Build + run one solution. Returns ({part: answer}, seconds) or None on failure."""
+    d = day_dir(a) / lang
+    if not d.exists():
+        die(f"{rel(d)} doesn't exist, try: aoc new {lang} -d {a.day}")
+    build, run = (None if not cmd else [t.format(day=f"{a.day:02}", input=inp) for t in shlex.split(cmd)]
+                  for cmd in LANGS[lang])
+    if build and subprocess.run(build, cwd=d).returncode:
+        return None
+    t = time.perf_counter()
+    p = subprocess.run(run, cwd=d, stdout=subprocess.PIPE, text=True)
+    dt = time.perf_counter() - t
+    answers = {}
+    for line in p.stdout.splitlines():
+        if m := re.fullmatch(r"Part ([12]): ?(.*)", line.strip()):
+            answers[int(m[1])] = m[2].strip()
+        else:
+            print(f"{DIM}{line}{RST}")  # debug output passes through
+    if p.returncode:
+        print(f"{RED}{lang} exited with {p.returncode}{RST}")
+        return None
+    return answers, dt
+
+
+def fmt_time(s):
+    return f"{s * 1e6:.0f}µs" if s < 1e-3 else f"{s * 1e3:.1f}ms" if s < 1 else f"{s:.2f}s"
+
+
+def check(a, cases):
+    """cases: [(label, input path, expected answers)]. Returns True if nothing was wrong."""
+    good = True
+    for lang in langs_for(a):
+        for label, inp, expected in cases:
+            res = execute(a, lang, inp)
+            if res is None:
+                good = False
+                continue
+            got, dt = res
+            cols = []
+            for part in (1, 2):
+                g, e = got.get(part), (expected + ["", ""])[part - 1].strip()
+                mark = ""
+                if g is not None and e:
+                    mark = f"{GREEN}✓{RST}" if g == e else f"{RED}✗ want {e}{RST}"
+                    good &= g == e
+                shown = g if g is not None else "-"
+                cols.append(f"{DIM}p{part}{RST} {BOLD}{shown}{RST} {mark}" + " " * max(1, 16 - len(shown) - bool(mark)))
+            print(f"{YELLOW}{lang:<6}{RST} {label:<10} {' '.join(cols)}{DIM}{fmt_time(dt)}{RST}")
+    return good
+
+
+def langs_for(a):
+    if a.lang:
+        return [a.lang]
+    d = day_dir(a)
+    found = sorted(p.name for p in d.iterdir() if p.name in LANGS) if d.exists() else []
+    if not found:
+        die(f"no solutions in {rel(d)} yet, try: aoc new <lang> -d {a.day}")
+    return found
+
+
+def real_input(a):
+    inp = day_dir(a) / "input.txt"
+    if not inp.exists():
+        cmd_fetch(a)
+    return inp
+
+
+def cmd_run(a):
+    d = day_dir(a)
+    sys.exit(not check(a, [("input", real_input(a), lines(d / "answers.txt"))]))
+
+
+def cmd_test(a):
+    d = day_dir(a)
+    cases = [(ex.stem, ex, lines(ex.with_suffix(".ans"))) for ex in sorted(d.glob("example*.txt"))]
+    if not cases:
+        die(f"no example*.txt in {rel(d)} (aoc fetch grabs the first one)")
+    sys.exit(not check(a, cases))
+
+
+def cmd_submit(a):
+    d = day_dir(a)
+    lang = langs_for(a)[0]
+    res = execute(a, lang, real_input(a))
+    if res is None or a.part not in res[0]:
+        die(f"{lang} printed no 'Part {a.part}: ...' line")
+    answer = res[0][a.part]
+    known = (lines(d / "answers.txt") + ["", ""])[a.part - 1]
+    if known:
+        print(f"already solved, answer is {BOLD}{known}{RST}: "
+              + (f"{GREEN}✓ match{RST}" if answer == known else f"{RED}✗ you got {answer}{RST}"))
+        return
+    if input(f"submit {BOLD}{answer}{RST} for day {a.day} part {a.part} ({lang})? [y/N] ").lower() != "y":
+        return
+    page = http(f"{a.year}/day/{a.day}/answer", {"level": a.part, "answer": answer})
+    m = re.search(r"<article>(.*?)</article>", page, re.S)
+    msg = re.sub(r"\s*\[Return to.*", "", text(m[1] if m else page), flags=re.S).strip()
+    if "That's the right answer" in msg:
+        save_answer(d, a.part, answer)
+        print(f"{GREEN}{msg}{RST}")
+    else:
+        print(f"{RED}{msg}{RST}")
+
+
+def main():
+    now = datetime.now(EST)
+    year = now.year if now.month == 12 else now.year - 1
+    day = now.day if now.month == 12 and now.day <= 25 else None
+    lang = None
+    # inside YEAR/dayNN[/lang]? use that as the default
+    try:
+        parts = Path.cwd().resolve().relative_to(ROOT).parts
+        if len(parts) >= 2 and re.fullmatch(r"\d{4}", parts[0]) and re.fullmatch(r"day\d+", parts[1]):
+            year, day = int(parts[0]), int(parts[1][3:])
+            lang = parts[2] if len(parts) > 2 and parts[2] in LANGS else None
+    except ValueError:
+        pass
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-y", "--year", type=int, default=year)
+    common.add_argument("-d", "--day", type=int, default=day, help="default: today / current dir")
+    lang_arg = dict(nargs="?", choices=LANGS, default=lang)
+
+    ap = argparse.ArgumentParser(prog="aoc", description="Advent of Code helper")
+    sub = ap.add_subparsers(required=True, metavar="command")
+    p = sub.add_parser("new", parents=[common], help="scaffold a solution from templates/<lang> (+ fetch input)")
+    p.add_argument("lang", choices=LANGS)
+    p.set_defaults(fn=cmd_new)
+    p = sub.add_parser("fetch", parents=[common], help="download input, first example, known answers (waits for unlock)")
+    p.set_defaults(fn=cmd_fetch)
+    p = sub.add_parser("run", parents=[common], help="run on the real input, check against answers.txt")
+    p.add_argument("lang", **lang_arg)
+    p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("test", parents=[common], help="run on example*.txt, check against example*.ans")
+    p.add_argument("lang", **lang_arg)
+    p.set_defaults(fn=cmd_test)
+    p = sub.add_parser("submit", parents=[common], help="run on the real input and submit a part")
+    p.add_argument("part", type=int, choices=(1, 2))
+    p.add_argument("lang", **lang_arg)
+    p.set_defaults(fn=cmd_submit)
+
+    a = ap.parse_args()
+    if a.day is None:
+        ap.error("no day given and it's not December, use -d DAY")
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
