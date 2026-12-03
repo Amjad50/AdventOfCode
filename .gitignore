@@ -12,3 +12,5 @@ zig-out/
 .zig-cache/
 bin/
 obj/
+*.cm[iox]
+*.o

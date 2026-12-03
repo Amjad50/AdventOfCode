@@ -28,6 +28,9 @@ LANGS = {
     "node": ("", "node main.ts {input}", "ts"),
     "csharp": ("dotnet build -c Release -o out -v q --nologo", "dotnet out/sol.dll {input}"),
     "lua": ("", "luajit main.lua {input}"),
+    "ocaml": ("ocamlopt -O3 -o sol.bin main.ml", "./sol.bin {input}"),
+    "swift": ("swiftc -O -o sol.bin main.swift", "./sol.bin {input}"),
+    "dart": ("dart compile exe --verbosity error -o sol.bin main.dart", "./sol.bin {input}"),
 }
 
 def src(lang): return LANGS[lang][2] if len(LANGS[lang]) > 2 else lang
