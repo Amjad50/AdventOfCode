@@ -114,13 +114,19 @@ def cmd_new(a):
             print(f"  {DIM}no .session, skipping input download{RST}")
 
 
-def execute(a, lang, inp):
-    """Build + run one solution. Returns ({part: answer}, seconds) or None on failure."""
+def commands(a, lang, inp):
+    """(solution dir, build argv or None, run argv)"""
     d = day_dir(a) / lang
     if not d.exists():
         die(f"{rel(d)} doesn't exist, try: aoc new {lang} -d {a.day}")
     build, run = (None if not cmd else [t.format(day=f"{a.day:02}", input=inp) for t in shlex.split(cmd)]
                   for cmd in LANGS[lang])
+    return d, build, run
+
+
+def execute(a, lang, inp):
+    """Build + run one solution. Returns ({part: answer}, seconds) or None on failure."""
+    d, build, run = commands(a, lang, inp)
     if build and subprocess.run(build, cwd=d).returncode:
         return None
     t = time.perf_counter()
@@ -219,6 +225,21 @@ def cmd_submit(a):
         print(f"{RED}{msg}{RST}")
 
 
+def cmd_bench(a):
+    if not shutil.which("hyperfine"):
+        die("hyperfine not found (sudo dnf install hyperfine)")
+    inp = real_input(a)
+    cmds = []
+    for lang in langs_for(a):
+        d, build, run = commands(a, lang, inp)
+        if build and subprocess.run(build, cwd=d).returncode:
+            print(f"{RED}{lang} failed to build, skipped{RST}")
+            continue
+        cmds += ["-n", lang, f"cd {shlex.quote(str(d))} && {shlex.join(run)}"]
+    if cmds:
+        sys.exit(subprocess.run(["hyperfine", "--shell", "sh", "--warmup", "3", *a.extra, *cmds]).returncode)
+
+
 def main():
     now = datetime.now(EST)
     year = now.year if now.month == 12 else now.year - 1
@@ -255,8 +276,15 @@ def main():
     p.add_argument("part", type=int, choices=(1, 2))
     p.add_argument("lang", **lang_arg)
     p.set_defaults(fn=cmd_submit)
+    p = sub.add_parser("bench", parents=[common], usage="aoc bench [lang] [-- hyperfine args]",
+                       help="build once, then compare languages with hyperfine on the real input")
+    p.add_argument("lang", **lang_arg)
+    p.set_defaults(fn=cmd_bench)
 
-    a = ap.parse_args()
+    argv = sys.argv[1:]
+    split = argv.index("--") if "--" in argv else len(argv)
+    a = ap.parse_args(argv[:split])
+    a.extra = argv[split + 1:]
     if a.day is None:
         ap.error("no day given and it's not December, use -d DAY")
     a.fn(a)

@@ -17,6 +17,7 @@ aoc new gleam          # scaffold 2026/dayNN/gleam for today, fetch input + exam
 aoc test               # run every language on example*.txt, compare with example*.ans
 aoc run                # run on input.txt, compare with answers.txt, show timing
 aoc submit 1           # submit part 1 (asks first), records it in answers.txt
+aoc bench              # build once, warm up, then hyperfine every language (aoc bench rust -- --runs 50)
 aoc fetch -d 5         # input, first example, and answers you already solved (waits for unlock)
 ```
 
