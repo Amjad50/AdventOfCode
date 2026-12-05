@@ -253,11 +253,14 @@ def cmd_bench(a):
         if build and subprocess.run(build, shell=True, cwd=d).returncode:
             print(f"{RED}{lang} failed to build, skipped{RST}")
             continue
-        cmds += ["-n", lang, f"cd {shlex.quote(str(d))} && {shlex.join(run)}"]
+        # hyperfine -N (no shell, so no cd): point relative paths like ./sol.bin, main.py, ERL_LIBS=build/.. at d
+        run = [f"{k}{eq}{d / v}" if v and (d / v).exists() else arg
+               for arg in run for k, eq, v in [arg.rpartition("=")]]
+        cmds += ["-n", lang, shlex.join(run)]
     if not cmds:
         sys.exit(1)
     with tempfile.NamedTemporaryFile(suffix=".json") as out:
-        code = subprocess.run(["hyperfine", "--shell", "sh", "--warmup", "3", "--export-json", out.name,
+        code = subprocess.run(["hyperfine", "-N", "--warmup", "3", "--export-json", out.name,
                                *a.extra, *cmds]).returncode
         results = json.loads(Path(out.name).read_text() or "{}").get("results", [])
     if results:
