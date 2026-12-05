@@ -36,9 +36,21 @@ fn parse_input(input: &str) -> Vec<Button> {
         .collect()
 }
 
-fn result(buttons: &[&Button]) -> usize {
-    let mut number = 0;
+fn buttons_recursive<const LIMIT_DEPTH: bool>(
+    buttons: &[Button],
+    set: &mut HashSet<usize>,
+    input_number: usize,
+    depth: usize,
+) {
+    if !set.insert(input_number) {
+        return;
+    }
+    if LIMIT_DEPTH && depth == 3 {
+        return;
+    }
+
     for button in buttons {
+        let mut number = input_number;
         match button {
             Button::Oct => {
                 number = format!("{number:o}").parse().unwrap();
@@ -54,27 +66,22 @@ fn result(buttons: &[&Button]) -> usize {
             Button::Multiply(value) => number *= value,
             Button::Digit(value) => number = number * 10 + value,
         }
+        if number <= 9999 {
+            buttons_recursive::<LIMIT_DEPTH>(buttons, set, number, depth + 1);
+        }
     }
-
-    number
 }
 
 fn part1(buttons: &[Button]) -> u64 {
     let mut set = HashSet::<usize>::new();
-
-    for a in buttons {
-        for b in buttons {
-            for c in buttons {
-                set.insert(result(&[a, b, c]));
-            }
-        }
-    }
-
+    buttons_recursive::<true>(buttons, &mut set, 0, 0);
     set.iter().sum::<usize>() as _
 }
 
 fn part2(buttons: &[Button]) -> u64 {
-    0
+    let mut set = HashSet::<usize>::new();
+    buttons_recursive::<false>(buttons, &mut set, 0, 0);
+    set.iter().sum::<usize>() as _
 }
 
 fn main() {
