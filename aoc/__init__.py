@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = Path(__file__).resolve().parent / "templates"
+STARTUP = ROOT / ".cache" / "startup"  # built templates, timed by `aoc bench` as each language's startup cost
 EST = timezone(timedelta(hours=-5))  # puzzles unlock at midnight EST
 UA = os.environ.get("AOC_USER_AGENT", "personal advent-of-code helper (python urllib)")
 
@@ -114,17 +115,21 @@ def cmd_fetch(a):
     print(f"  {DIM}https://adventofcode.com/{a.year}/day/{a.day}{RST}")
 
 
+def instantiate(folder, dst, day):
+    shutil.copytree(TEMPLATES / folder, dst)
+    for p in sorted(dst.rglob("*"), reverse=True):
+        if p.is_file():
+            p.write_text(p.read_text().replace("__DAY__", day))
+        if "__DAY__" in p.name:
+            p.rename(p.with_name(p.name.replace("__DAY__", day)))
+
+
 def cmd_new(a):
     folder = src(a.lang) if a.lang in LANGS else a.lang
     dst = day_dir(a) / folder
     if dst.exists():
         die(f"{rel(dst)} already exists")
-    shutil.copytree(TEMPLATES / folder, dst)
-    for p in sorted(dst.rglob("*"), reverse=True):
-        if p.is_file():
-            p.write_text(p.read_text().replace("__DAY__", f"{a.day:02}"))
-        if "__DAY__" in p.name:
-            p.rename(p.with_name(p.name.replace("__DAY__", f"{a.day:02}")))
+    instantiate(folder, dst, f"{a.day:02}")
     info(f"created {rel(dst)}")
     if not (day_dir(a) / "input.txt").exists():
         if os.environ.get("AOC_SESSION") or (ROOT / ".session").exists():
@@ -243,34 +248,67 @@ def cmd_submit(a):
         print(f"{RED}{msg}{RST}")
 
 
+def bench_cmd(lang, d, day, inp, quiet=False):
+    """Build in d, return the run command with absolute paths (for hyperfine -N, no cd), or None if the build failed."""
+    build, run = LANGS[lang][:2]
+    out = subprocess.DEVNULL if quiet else None
+    if build and subprocess.run(build, shell=True, cwd=d, stdout=out, stderr=out).returncode:
+        return None
+    run = [t.format(day=day, input=inp) for t in shlex.split(run)]
+    # point relative paths like ./sol.bin, main.py, ERL_LIBS=build/.. at d
+    run = [f"{k}{eq}{d / v}" if v and (d / v).exists() else arg
+           for arg in run for k, eq, v in [arg.rpartition("=")]]
+    return shlex.join(run)
+
+
 def cmd_bench(a):
     if not shutil.which("hyperfine"):
         die("hyperfine not found (sudo dnf install hyperfine)")
     inp = real_input(a)
     cmds = []
     for lang in langs_for(a):
-        d, build, run = commands(a, lang, inp)
-        if build and subprocess.run(build, shell=True, cwd=d).returncode:
+        d = commands(a, lang, inp)[0]
+        cmd = bench_cmd(lang, d, f"{a.day:02}", inp)
+        if cmd is None:
             print(f"{RED}{lang} failed to build, skipped{RST}")
             continue
-        # hyperfine -N (no shell, so no cd): point relative paths like ./sol.bin, main.py, ERL_LIBS=build/.. at d
-        run = [f"{k}{eq}{d / v}" if v and (d / v).exists() else arg
-               for arg in run for k, eq, v in [arg.rpartition("=")]]
-        cmds += ["-n", lang, shlex.join(run)]
+        cmds += ["-n", lang, cmd]
+        if not a.no_startup:
+            # the empty template reads the same input and prints 0: runtime boot + file read + print, no puzzle work
+            base = STARTUP / src(lang)
+            if not base.exists():
+                instantiate(src(lang), base, "00")
+            if base_cmd := bench_cmd(lang, base, "00", inp, quiet=True):
+                cmds += ["-n", f"{lang} startup", base_cmd]
     if not cmds:
         sys.exit(1)
     with tempfile.NamedTemporaryFile(suffix=".json") as out:
         code = subprocess.run(["hyperfine", "-N", "--warmup", "3", "--export-json", out.name,
                                *a.extra, *cmds]).returncode
-        results = json.loads(Path(out.name).read_text() or "{}").get("results", [])
-    if results:
-        results.sort(key=lambda r: r["mean"])
-        best = results[0]["mean"]
+        results = {r["command"]: r for r in json.loads(Path(out.name).read_text() or "{}").get("results", [])}
+    rows = [r for name, r in results.items() if not name.endswith(" startup")]
+    if not rows:
+        sys.exit(code)
+    if a.no_startup:
+        rows.sort(key=lambda r: r["mean"])
+        best = rows[0]["mean"]
         print(f"\n{BOLD}{'lang':<8} {'mean':>9}   {'± σ':<9} {'min':>9}   vs fastest{RST}")
-        for r in results:
-            rel_ = f"{GREEN}fastest{RST}" if r is results[0] else f"{r['mean'] / best:.2f}x slower"
+        for r in rows:
+            rel_ = f"{GREEN}fastest{RST}" if r is rows[0] else f"{r['mean'] / best:.2f}x slower"
             print(f"{YELLOW}{r['command']:<8}{RST} {BOLD}{fmt_time(r['mean']):>9}{RST} {DIM}± {fmt_time(r['stddev'] or 0):<8}{RST}"
                   f"{fmt_time(r['min']):>9}   {rel_}")
+        sys.exit(code)
+    # compute = total - startup; its noise is both measurements' noise combined
+    for r in rows:
+        b = results.get(f"{r['command']} startup")
+        r["startup"] = b["mean"] if b else 0
+        r["compute"] = r["mean"] - r["startup"]
+        r["compute_sd"] = ((r["stddev"] or 0) ** 2 + ((b and b["stddev"]) or 0) ** 2) ** 0.5
+    rows.sort(key=lambda r: r["compute"])
+    print(f"\n{BOLD}{'lang':<8} {'total':>9} {'startup':>9}   {'compute':>9} {'± σ':<9}{RST}")
+    for r in rows:
+        print(f"{YELLOW}{r['command']:<8}{RST} {fmt_time(r['mean']):>9} {DIM}{fmt_time(r['startup']):>9}{RST}   "
+              f"{BOLD}{fmt_time(max(r['compute'], 0)):>9}{RST} {DIM}± {fmt_time(r['compute_sd'])}{RST}")
     sys.exit(code)
 
 
@@ -310,9 +348,10 @@ def main():
     p.add_argument("part", type=int, choices=(1, 2))
     p.add_argument("lang", **lang_arg)
     p.set_defaults(fn=cmd_submit)
-    p = sub.add_parser("bench", parents=[common], usage="aoc bench [lang] [-- hyperfine args]",
+    p = sub.add_parser("bench", parents=[common], usage="aoc bench [lang] [--no-startup] [-- hyperfine args]",
                        help="build once, then compare languages with hyperfine on the real input")
     p.add_argument("lang", **lang_arg)
+    p.add_argument("--no-startup", action="store_true", help="skip timing each language's empty template")
     p.set_defaults(fn=cmd_bench)
 
     argv = sys.argv[1:]
