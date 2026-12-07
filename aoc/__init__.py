@@ -1,5 +1,5 @@
 """Advent of Code helper: scaffold, fetch, run, test, submit. Python stdlib only."""
-import argparse, html, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import argparse, html, json, os, pty, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -153,14 +153,22 @@ def execute(a, lang, inp):
     if build and subprocess.run(build, shell=True, cwd=d).returncode:
         return None
     t = time.perf_counter()
-    p = subprocess.run(run, cwd=d, stdout=subprocess.PIPE, text=True)
-    dt = time.perf_counter() - t
+    # stdout goes to a pty, not a pipe: programs stay line-buffered and debug prints show up live
+    master, slave = pty.openpty()
+    p = subprocess.Popen(run, cwd=d, stdout=slave)
+    os.close(slave)
     answers = {}
-    for line in p.stdout.splitlines():
-        if m := re.fullmatch(r"Part ([12]): ?(.*)", line.strip()):
-            answers[int(m[1])] = m[2].strip()
-        else:
-            print(f"{DIM}{line}{RST}")  # debug output passes through
+    with open(master, errors="replace") as out:
+        try:
+            for line in out:
+                if m := re.fullmatch(r"Part ([12]): ?(.*)", line.strip()):
+                    answers[int(m[1])] = m[2].strip()
+                else:
+                    print(f"{DIM}{line.rstrip()}{RST}", flush=True)
+        except OSError:  # EIO: the program exited and closed the pty
+            pass
+    p.wait()
+    dt = time.perf_counter() - t
     if p.returncode:
         print(f"{RED}{lang} exited with {p.returncode}{RST}")
         return None
