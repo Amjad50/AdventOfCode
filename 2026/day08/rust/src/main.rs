@@ -8,17 +8,13 @@ struct Input<'a> {
 }
 
 fn part1(input: Input<'_>) -> String {
-    let mut password = input.seed.to_owned();
+    let mut password = String::new();
 
-    let mut i = 1;
-    while password.len() < input.start + input.size {
-        let start_i = i - 1;
-        for j in (start_i..start_i + i).rev() {
-            password.push(password.chars().nth(j).unwrap());
-        }
-        i += 1;
+    for i in input.start - 1..input.start - 1 + input.size {
+        password.push(get_recursive(input.seed, i));
     }
-    password[input.start - 1..input.start - 1 + input.size].to_owned()
+
+    password
 }
 
 fn step_base(step: usize) -> usize {
